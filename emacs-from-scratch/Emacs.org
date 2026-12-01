@@ -3,7 +3,7 @@
 The following variables are used to tweak some of the configuration pieces for use in the live streams so you might need to adjust them for your local machine if you try to use this configuration directly.
 
 #+begin_src emacs-lisp
-
+;; -*- lexical-binding: t; -*-
   ;; NOTE: init.el is now generated from Emacs.org.  Please edit that file
   ;;       in Emacs and init.el will be generated automatically
 
@@ -377,6 +377,10 @@ We use [[https://github.com/joostkremers/visual-fill-column][visual-fill-column]
 [[https://magit.vc/][Magit]] is the best Git interface I've ever used.  Common Git operations are easy to execute quickly using Magit's command panel system.
 
 #+begin_src emacs-lisp
+
+  ;; Emacs 31 workaround: Magit's default auto-revert mode can be read
+  ;; before its defcustom is initialized.  We already use global-auto-revert-mode.
+  (defvar magit-auto-revert-mode nil)
 
   (use-package magit
     :commands magit-status
@@ -952,10 +956,19 @@ https://stegosaurusdormant.com/emacs-ripgrep/ shows how to substitute ripgrep fo
 
 * yasnippet
 #+BEGIN_SRC emacs-lisp
-  (use-package yasnippet
-    :config
-    (yas-global-mode 1)
-    )
+(use-package yasnippet
+  :config
+  (yas-global-mode 1))
+
+(use-package yasnippet-snippets
+  :after yasnippet
+  :config
+  (yas-reload-all))
+
+(add-hook 'emacs-startup-hook
+          (lambda ()
+            (message "yas-snippet-dirs: %S" yas-snippet-dirs)
+            (message "yas tables: %S" (hash-table-count yas--tables))))
 #+END_SRC
 
 * Python related
@@ -1346,3 +1359,97 @@ C-x C-f /sudo:root@host:/path/to/file
 (keymap-global-set "C-x C-b" 'ibuffer)
 #+END_SRC
 
+* html yank
+#+BEGIN_SRC emacs-lisp
+(defun jpb/html-to-org (html)
+  "Convert HTML to Org using pandoc."
+  (with-temp-buffer
+    (insert html)
+    (let ((status
+           (call-process-region
+            (point-min) (point-max)
+            "pandoc" t t nil
+            "--from=html"
+            "--to=org"
+            "--wrap=none")))
+      (unless (= status 0)
+        (error "Pandoc conversion failed"))
+      (buffer-string))))
+
+(defun jpb/org-cleanup-paste (text)
+  "Clean up Org text produced by Pandoc."
+  (with-temp-buffer
+    (insert text)
+
+    ;; Remove standalone explicit line breaks.
+    (goto-char (point-min))
+    (while (re-search-forward
+            "^[ \t]*\\\\\\\\[ \t]*$" nil t)
+      (replace-match ""))
+
+    ;; Join empty list markers with their content,
+    ;; preserving numbering, indentation and counters.
+    (goto-char (point-min))
+    (while (re-search-forward
+            "^\\([ \t]*\\(?:[0-9]+[.)]\\|[-+]\\)\\(?:[ \t]+\\[@[^]\n]+\\]\\)?\\)[ \t]*\n\\(?:[ \t]*\n\\)*[ \t]+\\([^ \t\n]\\)"
+            nil t)
+      (replace-match "\\1 \\2"))
+
+    ;; Collapse multiple blank lines into one.
+    (goto-char (point-min))
+    (while (re-search-forward
+            "\n\\(?:[ \t]*\n\\)\\{2,\\}" nil t)
+      (replace-match "\n\n"))
+
+    ;; Remove trailing whitespace.
+    (delete-trailing-whitespace)
+
+    ;; Compact consecutive single-line numbered list items.
+    (goto-char (point-min))
+    (while (re-search-forward
+            "^\\([ \t]*\\)[0-9]+[.)] .+\n[ \t]*\n\\(\\1[0-9]+[.)] \\)"
+            nil t)
+      (replace-match
+       (replace-regexp-in-string "\n[ \t]*\n" "\n"
+				 (match-string 0))
+       t t)
+      (beginning-of-line))
+
+    (string-trim (buffer-string))))
+
+(defun jpb/yank-html-as-org (mime data)
+  "Paste HTML clipboard DATA as tidied Org."
+  (insert
+   (jpb/org-cleanup-paste
+    (jpb/html-to-org
+     (decode-coding-string data 'utf-8)))))
+
+(add-hook 'org-mode-hook
+	  (lambda () 
+	    (yank-media-handler "text/html" #'jpb/yank-html-as-org)
+	    ))
+;;; yank into markdown
+(defun james/yank-html-as-markdown (_mime data)
+  "Convert HTML clipboard content to Markdown."
+  (insert
+   (with-temp-buffer
+     (insert (decode-coding-string data 'utf-8))
+     (unless
+         (zerop
+          (call-process-region
+           (point-min) (point-max)
+           "pandoc" t t nil
+           "--from=html"
+           "--to=gfm"
+           "--wrap=none"))
+       (error "Pandoc conversion failed"))
+     (buffer-string))))
+
+(defun james/markdown-html-yank-setup ()
+  "Enable HTML clipboard pasting in Markdown buffers."
+  (yank-media-handler "text/html"
+                      #'james/yank-html-as-markdown))
+
+(add-hook 'markdown-mode-hook
+          #'james/markdown-html-yank-setup)
+#+END_SRC
